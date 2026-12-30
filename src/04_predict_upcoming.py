@@ -87,6 +87,8 @@ def build_fixtures(api_matches: list[dict], known_teams: set[str]) -> pd.DataFra
         "kickoff_utc": match["utcDate"],
         "api_home": match["homeTeam"]["name"],
         "api_away": match["awayTeam"]["name"],
+        "home_goals": match.get("score", {}).get("fullTime", {}).get("home"),
+        "away_goals": match.get("score", {}).get("fullTime", {}).get("away"),
     } for match in api_matches)
 
     # Check the whole season, so one run reveals every missing name.
@@ -114,6 +116,47 @@ def build_fixtures(api_matches: list[dict], known_teams: set[str]) -> pd.DataFra
     return fixtures
 
 
+def patch_recent_results(
+    matches: pd.DataFrame, fixtures: pd.DataFrame
+) -> pd.DataFrame:
+    """Append finished API matches missing from matches_clean.csv (in memory only)."""
+    current_season = matches["Season"].iloc[-1]
+    this_season = matches[matches["Season"] == current_season]
+    in_csv = set(zip(this_season["HomeTeam"], this_season["AwayTeam"]))
+
+    finished = fixtures[
+        (fixtures["status"] == "FINISHED")
+        & fixtures["home_goals"].notna()
+        & fixtures["away_goals"].notna()
+    ]
+
+    extra_rows = []
+    for m in finished.itertuples():
+        if (m.home_team, m.away_team) not in in_csv:
+            extra_rows.append({
+                "Season": current_season,
+                "Date": m.date,
+                "HomeTeam": m.home_team,
+                "AwayTeam": m.away_team,
+                "FTHG": int(m.home_goals),
+                "FTAG": int(m.away_goals),
+            })
+
+    if not extra_rows:
+        return matches
+
+    print(f"\nPatched {len(extra_rows)} recent finished match(es) from the API:")
+    for row in extra_rows:
+        print(
+            f"  {row['Date']:%Y-%m-%d}  {row['HomeTeam']} "
+            f"{row['FTHG']}-{row['FTAG']} {row['AwayTeam']}"
+        )
+
+    patched = pd.concat([matches, pd.DataFrame(extra_rows)], ignore_index=True)
+    patched["Date"] = pd.to_datetime(patched["Date"])
+    return patched.sort_values(["Date", "HomeTeam"]).reset_index(drop=True)
+
+
 def select_upcoming(
     fixtures: pd.DataFrame, now: pd.Timestamp, days: int | None
 ) -> pd.DataFrame:
@@ -128,23 +171,6 @@ def select_upcoming(
     if days is not None:
         return upcoming[upcoming["kickoff_utc"] <= now + pd.Timedelta(days=days)]
     return upcoming[upcoming["matchday"] == upcoming["matchday"].iloc[0]]
-
-
-def warn_if_outdated(fixtures: pd.DataFrame, matches: pd.DataFrame) -> None:
-    """Warn when finished matches are missing from our CSV."""
-    this_season = matches[matches["Season"] == matches["Season"].iloc[-1]]
-    in_csv = set(zip(this_season["HomeTeam"], this_season["AwayTeam"]))
-
-    finished = fixtures[fixtures["status"] == "FINISHED"]
-    missing = [
-        f"{m.date:%Y-%m-%d} {m.home_team} vs {m.away_team}"
-        for m in finished.itertuples()
-        if (m.home_team, m.away_team) not in in_csv
-    ]
-    if missing:
-        print(f"\nWARNING: {len(missing)} finished matches are not in your data:")
-        print("\n".join(f"  {line}" for line in missing))
-        print("  Download the new P1.csv, run 01_load_data.py, then run this again.")
 
 
 # --- Predictions -------------------------------------------------------------
@@ -245,7 +271,7 @@ def main() -> None:
     known_teams = set(matches["HomeTeam"]) | set(matches["AwayTeam"])
 
     fixtures = build_fixtures(fetch_season(), known_teams)
-    warn_if_outdated(fixtures, matches)
+    matches = patch_recent_results(matches, fixtures)
 
     upcoming = select_upcoming(fixtures, pd.Timestamp.now(tz="UTC"), args.days)
     if upcoming.empty:
