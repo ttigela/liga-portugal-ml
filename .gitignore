@@ -1,6 +1,14 @@
+# Segredos e chaves API
 .env
+Token.txt
+
+# Ambiente Python
 .venv/
 __pycache__/
 *.pyc
-.vscode/
-Thumbs.db
+
+# Ficheiros gerados e multimédia (não devem ir para o GitHub)
+charts/
+videos/
+audio/
+audios ia/
